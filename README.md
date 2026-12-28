@@ -4,6 +4,64 @@ The local console starts the event workers, recovery loop and delivery worker to
 
 **Development build.** The local demo runs in mock mode. Read [verification results](#verification-results) before enabling external integrations.
 
+## Project metrics
+
+**Version 0.1.0 · 28 December 2026** · [Installation](#install-the-python-package) · [Architecture](#how-it-fits-together) · [Test details](#verification-results)
+
+| Component | Count |
+|---|---|
+| LangGraph workflows | 2 graphs with 3 nodes total. Chat uses `respond` and `review`. Approval uses `approval`. |
+| Service commands | 36 distinct commands in [the router](src/assistant/services/commands.py), excluding console and session controls |
+| Tool permissions | 9 typed actions across 3 roles. The owner must approve `replace`, `simulate`, `upgrade` and `mcp`. |
+| Scheduling | 6 types covering reminders, cron, follow-ups, file watches, digests and weekly reports |
+| Runtime guides | 7 packaged skills |
+| Database | 12 application tables and 5 Alembic migrations |
+| Python source | 76 application files with 6,430 lines and 35 test files with 3,883 lines |
+| Total Python | 111 files and 10,313 lines, including comments and blank lines |
+| Build and CI | 1 GitHub Actions workflow. The local wheel was about 106 KiB. |
+
+### Local latency
+
+Each row summarizes 30 sequential requests after two warm-ups, for **150 measured requests**. P50 is the median. P95 is the 29th fastest time out of 30. All times are in milliseconds.
+
+| Operation | Mean | P50 | P95 | Max |
+|---|---:|---:|---:|---:|
+| Mock chat | 28.10 | 27.62 | 30.87 | 32.55 |
+| Agent status | 9.99 | 9.94 | 10.84 | 10.85 |
+| Recall a saved preference | 10.54 | 10.19 | 12.93 | 13.80 |
+| Look up a missing preference | 9.78 | 9.53 | 10.77 | 11.52 |
+| Schedule a reminder | 9.92 | 9.98 | 10.35 | 10.45 |
+
+Timing started before event submission and ended after the outbox worker delivered the console reply. The benchmark used a single embedded PostgreSQL connection through PGlite and called the workers directly. It excluded polling delays, Telegram delivery and live OpenAI requests. Reminder timing covers scheduling only. Live response times and concurrent throughput remain unmeasured.
+
+### Test results at a glance
+
+| Check | Local result |
+|---|---|
+| All collected cases | 427 total across runs. 405 passed, 3 failed and 19 were excluded. |
+| Unit tests | 177/177 passed in 0.96 s on 28 December |
+| Integration tests | 228/250 passed on 26 December. Three tests timed out waiting for a second database connection. The other 19 require a different test environment. |
+| Selected unit cases | 36/36 permission decisions, 24/24 routing examples and 30/30 schedule parsing examples |
+| Code quality and packaging | Ruff lint and formatting, mypy and the local package build passed |
+| OpenAI test charges | $0 with mock inference |
+
+The selected cases are included in the unit count. See [verification results](#verification-results) for the three failures and outstanding release checks.
+
+### Runtime defaults
+
+| Setting | Default |
+|---|---|
+| Event workers | 3 concurrent workers, configurable up to 10 |
+| Queue polling and lease | Poll every second. A worker holds a 60-second lease. |
+| Retry limit | 3 retries |
+| Approval expiry | 5 minutes |
+| Session reset | After 60 minutes of inactivity |
+| OpenAI request timeout | 30 seconds |
+| Monthly application spending stop | $19 |
+| Memory consolidation | 3 AM in the configured timezone, Asia/Kolkata by default |
+| Backup review | Hourly |
+| Update checks | Every 6 hours when a release source is configured |
+
 ## Install the Python package
 
 Use Python 3.12 or later and Git. In a new working directory run
