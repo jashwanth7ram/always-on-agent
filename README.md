@@ -2,7 +2,7 @@
 
 The local console starts the event workers, recovery loop and delivery worker together. The default `CHAT_MODE=mock` runs the conversation graph with a local name-recall fixture and simulated costs. It makes no OpenAI requests.
 
-**Development build.** The local demo runs in mock mode. Read [verification results](docs/RELEASE-VERIFICATION.md) before enabling external integrations.
+**Development build.** The local demo runs in mock mode. Read [verification results](#verification-results) before enabling external integrations.
 
 ## Install the Python package
 
@@ -34,7 +34,7 @@ bash scripts/assistant.sh setup
 bash scripts/assistant.sh start --sites
 ```
 
-Leave optional fields blank. Setup generates private site and recovery keys in `secrets/local.env`. Save the recovery key separately. Startup applies migrations, so take a backup before using existing data. For web setup, integrations or recovery see [operations](docs/OPERATIONS.md).
+Leave optional fields blank. Setup generates private site and recovery keys in `secrets/local.env`. Save the recovery key separately. Startup applies migrations, so take a backup before using existing data. For web setup, integrations or recovery see [operations](#operations).
 
 Try one line at a time and wait for each reply.
 
@@ -66,6 +66,97 @@ flowchart TD
 ```
 
 Start reading at `src/assistant/services/commands.py`. It matches explicit commands and a few common phrases. Follow a replacement into `policy.py`, a reminder into `timers.py`, or a delegated task into `jobs.py`. Model output has no authority to approve or run commands. Mock mode disables paid inference. Research, feeds and configured integrations can still use the network.
+
+### Project layout
+
+```mermaid
+flowchart TD
+    Repo[always-on-agent] --> App[src/assistant]
+    Repo --> Scripts[scripts]
+    Repo --> Tests[tests]
+    App --> Entry[api and channels]
+    App --> Work[runtime and graphs]
+    App --> Tools[services and skills]
+    App --> Data[storage and migrations]
+    App --> Config[core, models and budget]
+```
+
+### Design diagrams
+
+The next three diagrams show the original design. In the current build, the owner issues tool commands directly. Model replies cannot run tools or grant approval. Approval and recovery steps span several records, so the state diagram describes the overall process.
+
+#### System architecture
+
+```mermaid
+flowchart TD
+    TG[Telegram] --> IN[(PostgreSQL inbox)]
+    CLI[Terminal] --> IN
+    SITE[Private sites] --> API[FastAPI]
+    API --> IN
+    SCH[Scheduler] --> IN
+    IN --> W[Worker manager]
+    W --> D[Deterministic handlers]
+    W --> G[LangGraph workflows]
+    G <--> CP[(Graph checkpoints)]
+    G <--> MEM[Memory and history]
+    G --> B[Budget and model gateway]
+    B --> O[OpenAI Responses API]
+    G --> P[Tool registry and permission engine]
+    P --> A[Approval manager]
+    A --> IN
+    P --> R[Isolated runner and approved integrations]
+    R --> WS[Workspace and artifacts]
+    D --> OUT[(Message outbox)]
+    G --> OUT
+    OUT --> TG
+    OUT --> CLI
+```
+
+#### Model decisions and approval flow
+
+```mermaid
+flowchart TD
+    S([Event]) --> C[Load session and relevant context]
+    C --> L{Budget and steps available?}
+    L -->|Yes| M[Call model]
+    L -->|No| F[Finalize or report limit]
+    M --> Q{Decision}
+    Q -->|Answer| F
+    Q -->|Action or delegation| V[Validate tool and scope]
+    V --> P{Policy}
+    P -->|Allow| T[Execute tool or enqueue job]
+    P -->|Ask| I[Checkpoint and interrupt]
+    I --> A{Owner decision}
+    A -->|Approved| R[Revalidate exact action]
+    R -->|Valid| T
+    R -->|Changed| D[Return denial or request new approval]
+    A -->|Denied or expired| D
+    P -->|Deny| D
+    T --> U[Record result and check new instructions]
+    D --> U
+    U --> C
+    F --> E([Persist and queue response])
+```
+
+#### Event lifecycle and recovery
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Processing
+    Processing --> Completed
+    Processing --> WaitingApproval
+    WaitingApproval --> Processing
+    WaitingApproval --> Rejected
+    WaitingApproval --> Expired
+    Processing --> RetryScheduled
+    RetryScheduled --> Pending
+    Processing --> RecoveryRequired
+    RecoveryRequired --> Pending
+    RecoveryRequired --> Failed
+    Processing --> Failed
+    Processing --> Cancelled
+```
 
 ## Run the console without sites
 
@@ -162,3 +253,98 @@ docker compose -f compose.yaml -f compose.api.yaml stop api
 ```
 
 The default Compose file still starts only PostgreSQL. The optional API runs as an unprivileged user with a loopback-only host port. Its build context excludes personal files and credentials.
+
+## Operations
+
+### Start locally
+
+Follow the [first run](#first-run). For a browser form, use `bash scripts/assistant.sh setup --web` and open [local setup](http://127.0.0.1:8765). Stop the wizard after saving. Restart the assistant to reload settings. Blank fields preserve prior values. To disable a saved service remove its settings from both local env files while stopped. Exported environment variables take priority.
+
+Use one worker group per database. The terminal with `--sites` runs a separate loopback site process. Alternatively, after starting PostgreSQL and migrating, use `bash scripts/assistant.sh serve` for the API with workers. Check [readiness](http://127.0.0.1:8000/ready). Only the API provides that readiness route.
+
+For login startup after testing, run `uv run --locked python scripts/mac_service.py install`. Replace `install` with `status` to inspect or `stop` to unload and remove this launch agent. PostgreSQL and Docker need to be available independently. Check `logs/assistant.log` if it restarts. Nothing runs while the Mac sleeps.
+
+### Commands to explore
+
+| Try | What happens |
+|---|---|
+| `/correct editor Vim`, `/recall editor`, `/forget editor` | Change and remove an explicit preference. |
+| `/dream` | Export notes and history locally. History and old backups can retain forgotten text. |
+| `/cron 0 9 * * 1-5 Stand up` | Weekday reminder in the owner's timezone. Use numeric five-field cron. Missed repeats coalesce. |
+| `/timers`, `/reschedule ID 2h`, `/cancel ID` | Inspect, move a one-time reminder or cancel an active task. Use cron syntax for recurring changes. |
+| `/job research Python, PostgreSQL` | Look up public topics on Wikipedia. Never put secrets in search terms. |
+| `/jobs`, `/artifact ID`, `/ask ID question` | Check progress, read output or ask a follow-up. Keep at least two workers for concurrent chat. |
+| `/site expenses`, `/page notes hello`, `/sites` | Create a tracker or text page and list sites. Try asking for a donut chart inside the tracker. |
+| `/simulate friend hello` | Exercise approval without sending a real message. |
+
+### Optional connections
+
+- Keep `CHAT_MODE=mock` for development. Live mode requires a dedicated OpenAI key and the configured priced model. Inspect `/usage`. The default monthly application stop is $19. Check provider spending separately, especially after restoring older data.
+- Enter both the Telegram bot token and the owner's numeric private ID in setup. Only pair a bot you control. Test denial from a second account first. Photos and voice are attachments. For PDF extraction build `docker build -f Dockerfile.pdf -t assistant-pdf:local .` and enable the runner.
+- For `/check file.py` enable `RUNNER_ENABLED=true` and make the python:3.12-slim Docker image available. This is a syntax check. For MCP configure a trusted loopback HTTP server and comma-separated `MCP_READ_TOOLS`. Verify each tool is read-only before allowing it.
+- Sites share one owner key. Keep the service on loopback. No Tailscale access has been provisioned. Never expose the setup wizard or API publicly.
+
+### Backup and restore
+
+Keep `BACKUP_KEY` outside this machine in a password manager. Database contents, Markdown exports and chat output are private plaintext. Only encrypted snapshots belong in backup storage.
+
+1. Run `/commit` and inspect the job result. Check `workspace/backups/workspace.enc` and `history.enc`. For optional remote copies configure a GitHub App restricted to two distinct private repositories with contents read/write, its installation ID, local private key path and both repository names. Set `BACKUP_ENABLED=true` only after checking access.
+2. For a full local database snapshot run `bash scripts/assistant.sh setup --dump`. Keep a separate copy of `database.enc`. Install matching PostgreSQL client tools first. This file is separate from both GitHub backups.
+3. Rehearse in a disposable environment with workers stopped, integrations off, the original key and copied encrypted files. Use one recovery method below. Never restore over the original database.
+
+**Workspace recovery.** Migrate an empty database, run the console once with `/status`, then exit. Run `bash scripts/assistant.sh setup --restore workspace`. The assistant rebuilds notes and pauses recurring schedules. One-time timers and approvals are excluded. Independently use `bash scripts/assistant.sh setup --restore history` to export readable Markdown under `workspace/recovered-history`. Append `--github` to either command to fetch its remote copy.
+
+**Database recovery.** Use `bash scripts/assistant.sh setup --restore-db restore_trial` with a role allowed to create a new database. Only switch the test configuration to that database after successful reconciliation. Pending effects are quarantined, running jobs cancelled and held costs marked uncertain. Review delivery records and provider billing before any retry. Inspect `/timers` and use `/resume ID` for wanted recurring schedules. Recreate one-time reminders manually after review.
+
+### Updates and troubleshooting
+
+For the optional Compose API with default image tags and port 8000, configure a trusted public `UPDATE_REPO`. Review the offered commit and release notes before using `/upgrade version` and approving it. Back up first. Stop any host workers. Run `PYTHONPATH=src uv run --locked python scripts/update.py` from the project root. This changes the API image only. It does not update the checkout or migrate schemas. For compatible schemas use `--rollback` to restore the previous image. Inspect `workspace/updates/result.txt` and readiness. This flow still needs a real Docker rehearsal.
+
+- If PostgreSQL fails, check Docker Desktop, `docker compose ps`, the configured port and the original password. Changing a password in a file does not change an existing database role.
+- If a reply disappears, check for another worker group and inspect the inbox before resending. UNKNOWN delivery may have succeeded.
+- If the tracker rejects a save, reload the latest revision and reapply the edit. For a rejected login verify the site key and restart after changing it.
+
+## Verification results
+
+Local test snapshot from 26 December 2026.
+
+**Release blocked.** Working tree based on e10f797, Alembic head f21aa641c31b. No release tag, production migration, login installation or paid call was made.
+
+| Run | Result | Elapsed |
+|---|---|---:|
+| Unit suite, final | 177 passed | 1.14 s |
+| Integration suite on the temporary embedded adapter | 228 passed, 3 failed, 19 deselected | 157.69 s |
+| Focused service rerun after recovery changes | 22 passed, included in the integration count | 15.80 s |
+
+The 427 collected cases include parameterized examples. Across these runs 405 passed. The runs used mock inference and cost $0 in OpenAI charges. Times measure test runs. End-to-end live latency, monthly spend and idle provider traffic were not measured.
+
+### Test environment and failures
+
+The Docker socket and local database connections were unavailable. A temporary test adapter ran PostgreSQL 17.5 via PGlite over pipes with one connection, adapted checkpoint access and regular index creation. Approval replay used in-memory checkpoint fixtures. This adapter is separate from the project and cannot validate normal multi-process locking or the production checkpoint driver.
+
+Both variants of `test_failure_transaction_visibility` and `test_claim_and_create_invisible_before_commit` timed out waiting for a second connection. The 19 excluded cases cover environment-dependent connectivity, subprocess and concurrency paths. Keep these checks open until they run with real PostgreSQL. No production timeout or transaction semantics were relaxed.
+
+### What passed locally
+
+- The service unit suite includes 36 role decisions, 24 routing examples, 30 time and cron examples, invalid paths, pairing, interruption, delivery failures and simulated image rollback. These measure fixed inputs. They do not estimate open-ended model accuracy.
+- Service integration cases cover correction and forgetting, repeated and failed exports, missed timers, duplicate approval, cancellation during another conversation, conflicting site edits, backup failures and restore reconciliation. A separate local API exercise checked missing credentials, expense persistence, chart edits and queueing a site question.
+- An encrypted workspace restored into an empty owner with recurring timers paused. Corrupt ciphertext and a second restore over populated data were rejected. The image rollback test simulated an unavailable candidate and a healthy prior version.
+
+### Remaining release checks
+
+Run from the project root with uv. The first command needs no running services once dependencies are available. The others need Docker Desktop.
+
+```sh
+bash scripts/evaluate.sh --offline
+bash scripts/check.sh
+bash scripts/smoke-compose.sh
+bash scripts/evaluate.sh
+```
+
+Review the JUnit files under `data/evaluations`. Rehearse a clean install, interrupted approval across a process restart, concurrent workers, sleep and wake, site restart, runner isolation, PDF parsing, MCP access and database restore on disposable infrastructure. Verify a real rollback with compatible images before enabling updates.
+
+Separately test a paired Telegram bot, the dedicated OpenAI project within the remaining budget, GitHub App backups and optional private networking. Check billing, logs and duplicate deliveries. Replay the [first run](#first-run) before tagging a release.
+
+### Scope
+
+The assistant routes a defined set of commands and phrases. It offers a tracker and plain text pages, checks Python syntax, stores media attachments and simulates outgoing actions. General autonomous tool selection, arbitrary application generation, voice transcription, automatic private-network setup and unrestricted shell execution are outside this build. Never assume a forgotten preference disappears from archived chat or snapshots.

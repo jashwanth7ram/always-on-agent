@@ -6,4 +6,4 @@ NAMES = {"research", "coding", "sites", "dreaming", "commits", "secrets", "updat
 def skill(name: str) -> str:
     if name not in NAMES:
         return "Skills: " + ", ".join(sorted(NAMES))
-    return files("assistant.services").joinpath("skills", name + ".md").read_text()[:1500]
+    return files("assistant.services").joinpath("skills", name + ".txt").read_text()[:1500]
